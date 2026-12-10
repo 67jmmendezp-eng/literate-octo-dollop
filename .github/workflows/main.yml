@@ -1,0 +1,96 @@
+
+name: VidaContigo APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar ZIP original
+        uses: actions/checkout@v4
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Instalar SDK 35
+        run: |
+          sdkmanager "platforms;android-35"
+          sdkmanager "build-tools;35.0.0"
+
+      - name: Extraer ZIP automáticamente
+        run: |
+          mkdir source
+          ZIP=$(find . -maxdepth 1 -name '*.zip' | head -n 1)
+          test -n "$ZIP"
+          unzip -q "$ZIP" -d source
+          PROJECT=$(find source -name settings.gradle.kts | head -n 1)
+          test -n "$PROJECT"
+          echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
+
+      - name: Compilar versión Release
+        run: |
+          gradle -p "$PROJECT_DIR" clean assembleRelease
+
+      - name: Preparar APK
+        run: |
+          mkdir output
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -name '*.apk' | head -n 1)
+          test -n "$APK"
+          zipalign -f -P 4 -v 4 "$APK" output/VidaContigo-aligned.apk
+
+      - name: Crear clave de firma
+        run: |
+          keytool -genkeypair \
+            -keystore "$RUNNER_TEMP/vida.jks" \
+            -storepass vida123456 \
+            -keypass vida123456 \
+            -alias vidacontigo \
+            -keyalg RSA -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=VidaContigo,O=VidaContigo,C=ES"
+
+      - name: Firmar APK v1 v2 v3
+        run: |
+          apksigner sign \
+            --ks "$RUNNER_TEMP/vida.jks" \
+            --ks-key-alias vidacontigo \
+            --ks-pass pass:vida123456 \
+            --key-pass pass:vida123456 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out output/VidaContigo.apk \
+            output/VidaContigo-aligned.apk
+
+      - name: Verificar APK
+        run: |
+          apksigner verify --verbose --print-certs output/VidaContigo.apk
+          zipalign -c -P 4 -v 4 output/VidaContigo.apk
+
+      - name: Entregar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidaContigo-APK
+          path: output/VidaContigo.apk
+          retention-days: 30
